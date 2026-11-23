@@ -1,0 +1,11 @@
+import 'package:flutter_application_1/enum/kategori_doa_enum.dart';
+import 'package:flutter_application_1/data/model/kategori_doa_model.dart';
+
+const doaCategoryData = [
+KategoriDoaModel(category: DoaCategory.pagiMalam),
+KategoriDoaModel(category: DoaCategory.rumah),
+KategoriDoaModel(category: DoaCategory.makananMinuman),
+KategoriDoaModel(category: DoaCategory.perjalanan),
+KategoriDoaModel(category: DoaCategory.sholat),
+KategoriDoaModel(category: DoaCategory.etikaBaik),
+];
