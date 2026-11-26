@@ -1,13 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:intl/intl.dart';
 
 class JadwalSholatScreen extends StatefulWidget {
   static const String routeName = '/jadwal-sholat';
 
   const JadwalSholatScreen({super.key});
 
+  // Helper navigasi standar agar konsisten dengan screen lainnya
   static void navigateTo(BuildContext context) {
     Navigator.push(
       context,
@@ -23,206 +24,275 @@ class JadwalSholatScreen extends StatefulWidget {
 }
 
 class _JadwalSholatScreenState extends State<JadwalSholatScreen> {
-  final String _idKota = '1301'; // ID Kota Jakarta Selatan
-  final String _namaKota = 'Jakarta Selatan';
+  // Variabel data jadwal sholat (default awal sebelum data API selesai dimuat)
+  Map<String, String> _jadwalSholat = {
+    'Subuh': '04:15',
+    'Dzuhur': '11:45',
+    'Ashar': '15:05',
+    'Maghrib': '18:10',
+    'Isya': '19:20',
+  };
 
-  Map<String, dynamic>? _jadwalSholat;
   bool _isLoading = true;
-  String? _errorMessage;
+  final String _lokasiKota = 'Karanganyar'; // Diset otomatis ke Karanganyar
+  
+  // Variabel untuk fitur Countdown
+  String _sholatBerikutnya = '-';
+  String _sisaWaktu = 'Menghitung waktu...';
+  Timer? _timer;
 
   @override
   void initState() {
     super.initState();
-    _fetchJadwalSholat();
+    _ambilJadwalDariApi();
+    
+    // Jalankan timer setiap 1 detik untuk update hitung mundur secara real-time
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      _hitungWaktuSholat();
+    });
   }
 
-  Future<void> _fetchJadwalSholat() async {
-    final now = DateTime.now();
-    final year = now.year;
-    final month = DateFormat('MM').format(now);
-    final day = DateFormat('dd').format(now);
+  @override
+  void dispose() {
+    _timer?.cancel(); // Hentikan timer saat keluar dari halaman agar hemat memori
+    super.dispose();
+  }
 
-    final url = Uri.parse(
-      'https://api.myquran.com/v2/sholat/jadwal/$_idKota/$year/$month/$day',
-    );
-
+  // Mengambil data jadwal sholat harian dari API Aladhan khusus untuk Karanganyar
+  Future<void> _ambilJadwalDariApi() async {
     try {
+      final url = Uri.parse(
+        'https://api.aladhan.com/v1/timingsByCity?city=$_lokasiKota&country=Indonesia&method=20',
+      );
       final response = await http.get(url);
-      
-      if (!mounted) return; // Mencegah setState jika widget sudah ditutup
 
       if (response.statusCode == 200) {
         final data = json.decode(response.body);
-        
-        // Memastikan struktur data dari API valid
-        if (data != null && data['status'] == true && data['data'] != null) {
+        final timings = data['data']['timings'];
+
+        if (mounted) {
           setState(() {
-            _jadwalSholat = data['data']['jadwal'];
+            _jadwalSholat = {
+              'Subuh': _bersihkanFormatJam(timings['Fajr']),
+              'Dzuhur': _bersihkanFormatJam(timings['Dhuhr']),
+              'Ashar': _bersihkanFormatJam(timings['Asr']),
+              'Maghrib': _bersihkanFormatJam(timings['Maghrib']),
+              'Isya': _bersihkanFormatJam(timings['Isha']),
+            };
             _isLoading = false;
           });
-        } else {
-          setState(() {
-            _errorMessage = 'Format data jadwal tidak valid.';
-            _isLoading = false;
-          });
+          // Langsung hitung ulang countdown setelah jadwal terbaru didapat
+          _hitungWaktuSholat();
         }
       } else {
-        setState(() {
-          _errorMessage = 'Gagal memuat data (Kode: ${response.statusCode}).';
-          _isLoading = false;
-        });
+        if (mounted) {
+          setState(() => _isLoading = false);
+          _hitungWaktuSholat();
+        }
       }
     } catch (e) {
-      if (!mounted) return;
+      // Jika tidak ada internet, tetap jalankan countdown dengan jadwal default
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _hitungWaktuSholat();
+      }
+    }
+  }
+
+  // Membersihkan format jam dari API (misal "04:15 (WIB)" menjadi "04:15")
+  String _bersihkanFormatJam(String rawTime) {
+    return rawTime.split(' ')[0].trim();
+  }
+
+  // Logika menghitung sisa waktu menuju jadwal sholat berikutnya
+  void _hitungWaktuSholat() {
+    final now = DateTime.now();
+    String sholatTarget = 'Subuh';
+    DateTime? waktuTargetDateTime;
+
+    for (var entry in _jadwalSholat.entries) {
+      final parts = entry.value.split(':');
+      final jam = int.parse(parts[0]);
+      final menit = int.parse(parts[1]);
+
+      final targetDateTime = DateTime(now.year, now.month, now.day, jam, menit);
+
+      // Cari jadwal pertama yang waktunya masih di depan jam sekarang
+      if (targetDateTime.isAfter(now)) {
+        sholatTarget = entry.key;
+        waktuTargetDateTime = targetDateTime;
+        break;
+      }
+    }
+
+    // Jika semua sholat hari ini sudah terlewat (lewat Isya), targetkan Subuh besok
+    if (waktuTargetDateTime == null) {
+      final parts = _jadwalSholat['Subuh']!.split(':');
+      final jam = int.parse(parts[0]);
+      final menit = int.parse(parts[1]);
+      waktuTargetDateTime = DateTime(now.year, now.month, now.day + 1, jam, menit);
+      sholatTarget = 'Subuh (Besok)';
+    }
+
+    final selisih = waktuTargetDateTime.difference(now);
+    final jamSisa = selisih.inHours;
+    final menitSisa = selisih.inMinutes % 60;
+    final detikSisa = selisih.inSeconds % 60;
+
+    if (mounted) {
       setState(() {
-        _errorMessage = 'Gagal terhubung ke internet. Periksa koneksi Anda.';
-        _isLoading = false;
+        _sholatBerikutnya = sholatTarget;
+        if (jamSisa > 0) {
+          _sisaWaktu = '$jamSisa jam $menitSisa menit lagi';
+        } else if (menitSisa > 0) {
+          _sisaWaktu = '$menitSisa menit $detikSisa detik lagi';
+        } else {
+          _sisaWaktu = '$detikSisa detik lagi';
+        }
       });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    // Menggunakan try-catch untuk format tanggal agar tidak error lokal
-    String tanggalFormatted = '';
-    try {
-      tanggalFormatted = DateFormat('EEEE, d MMMM yyyy', 'id_ID').format(DateTime.now());
-    } catch (e) {
-      tanggalFormatted = DateFormat('yyyy-MM-dd').format(DateTime.now());
-    }
-
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Jadwal Sholat'),
-        backgroundColor: const Color.fromARGB(255, 104, 162, 232),
+        title: const Text('Jadwal Sholat Karanganyar'),
+        backgroundColor: const Color.fromARGB(255, 104, 155, 232),
         elevation: 0,
       ),
       body: _isLoading
           ? const Center(
-              child: CircularProgressIndicator(color: Color.fromARGB(255, 104, 177, 232)),
+              child: CircularProgressIndicator(color: Color.fromARGB(255, 104, 149, 232)),
             )
-          : _errorMessage != null
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20.0),
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        const Icon(Icons.error_outline, size: 48, color: Colors.red),
-                        const SizedBox(height: 12),
-                        Text(
-                          _errorMessage!,
-                          textAlign: TextAlign.center,
-                          style: const TextStyle(fontSize: 14, color: Colors.black87),
-                        ),
-                        const SizedBox(height: 16),
-                        ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color.fromARGB(255, 104, 170, 232),
-                          ),
-                          onPressed: () {
-                            setState(() {
-                              _isLoading = true;
-                              _errorMessage = null;
-                            });
-                            _fetchJadwalSholat();
-                          },
-                          child: const Text('Coba Lagi', style: TextStyle(color: Colors.white)),
-                        ),
-                      ],
+          : Padding(
+              padding: const EdgeInsets.all(16.0),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // Kartu Banner Countdown Waktu Sholat Berikutnya
+                  Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      color: const Color.fromARGB(255, 237, 247, 255),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: const Color.fromARGB(255, 104, 155, 232),
+                        width: 1.5,
+                      ),
                     ),
-                  ),
-                )
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.all(20.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(20),
-                        decoration: BoxDecoration(
-                          color: const Color.fromARGB(255, 104, 155, 232),
-                          borderRadius: BorderRadius.circular(16),
-                        ),
-                        child: Column(
+                    child: Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             const Icon(
                               Icons.location_on,
-                              color: Colors.white,
-                              size: 32,
+                              size: 16,
+                              color: Color.fromARGB(255, 104, 187, 232),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(width: 4),
                             Text(
-                              _namaKota,
+                              'Wilayah $_lokasiKota, Jawa Tengah',
                               style: const TextStyle(
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              tanggalFormatted,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                color: Colors.white70,
+                                fontSize: 13,
+                                color: Colors.black54,
+                                fontWeight: FontWeight.w500,
                               ),
                             ),
                           ],
                         ),
-                      ),
-
-                      const SizedBox(height: 24),
-
-                      _buildWaktuCard('Imsak', _jadwalSholat?['imsak'] ?? '-'),
-                      _buildWaktuCard('Subuh', _jadwalSholat?['subuh'] ?? '-'),
-                      _buildWaktuCard('Terbit', _jadwalSholat?['terbit'] ?? '-'),
-                      _buildWaktuCard('Dzuhur', _jadwalSholat?['dzuhur'] ?? '-'),
-                      _buildWaktuCard('Ashar', _jadwalSholat?['ashar'] ?? '-'),
-                      _buildWaktuCard('Maghrib', _jadwalSholat?['maghrib'] ?? '-'),
-                      _buildWaktuCard('Isya', _jadwalSholat?['isya'] ?? '-'),
-                    ],
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Menuju Waktu Sholat Berikutnya',
+                          style: TextStyle(fontSize: 14, color: Colors.grey),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          _sholatBerikutnya,
+                          style: const TextStyle(
+                            fontSize: 26,
+                            fontWeight: FontWeight.bold,
+                            color: Color.fromARGB(255, 104, 191, 232),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color.fromARGB(255, 104, 159, 232),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            _sisaWaktu,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-    );
-  }
-
-  Widget _buildWaktuCard(String namaSholat, String waktu) {
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-      ),
-      elevation: 2,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Row(
-              children: [
-                const Icon(Icons.access_time, color: Color.fromARGB(255, 104, 159, 232)),
-                const SizedBox(width: 12),
-                Text(
-                  namaSholat,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Jadwal Sholat Hari Ini',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                      color: Colors.black87,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            Text(
-              waktu,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF3F3D56),
+                  const SizedBox(height: 12),
+
+                  // Daftar 5 Waktu Sholat
+                  Expanded(
+                    child: ListView(
+                      children: _jadwalSholat.entries.map((entry) {
+                        final bool isNext = _sholatBerikutnya.startsWith(entry.key);
+
+                        return Card(
+                          margin: const EdgeInsets.only(bottom: 10),
+                          color: isNext ? const Color(0xFFFFF3ED) : Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: isNext
+                                ? const BorderSide(color: Color.fromARGB(255, 104, 179, 232), width: 1)
+                                : BorderSide.none,
+                          ),
+                          elevation: 1.5,
+                          child: ListTile(
+                            leading: Icon(
+                              Icons.access_time_filled_rounded,
+                              color: isNext ? const Color.fromARGB(255, 104, 164, 232) : Colors.grey,
+                            ),
+                            title: Text(
+                              entry.key,
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold,
+                                color: isNext ? const Color.fromARGB(255, 104, 149, 232) : Colors.black87,
+                              ),
+                            ),
+                            trailing: Text(
+                              entry.value,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: isNext ? const Color.fromARGB(255, 104, 181, 232) : Colors.black87,
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ],
-        ),
-      ),
     );
   }
 }
